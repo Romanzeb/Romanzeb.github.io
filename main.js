@@ -54,27 +54,6 @@
     animId = requestAnimationFrame(drawParticles);
   }
 
-  function startBgAnimation(opacity){
-    canvas.style.opacity = opacity || '0.35';
-    if(!animId) drawParticles();
-  }
-  function stopBgAnimation(){
-    canvas.style.opacity = '0';
-  }
- 
-  
-
-  const listEl = document.getElementById('post-list');
-  const detailEl = document.getElementById('post-detail');
-  const aboutEl = document.getElementById('about');
-  const navPosts = document.getElementById('nav-posts');
-  const navAbout = document.getElementById('nav-about');
-  const backToTop = document.getElementById('back-to-top');
-
-  window.addEventListener('scroll', () => {
-    backToTop.style.display = window.scrollY > 400 ? 'flex' : 'none';
-  });
-
   const tagPalette = ['#3d8bd4', '#e2483c', '#2dd4bf', '#f0a020', '#a78bfa', '#4ade80', '#e05a9c', '#eab308'];
   const tagColorOverrides = {
     'crowdstrike': '#e2483c',
@@ -108,114 +87,72 @@
     return `<div class="tags">${tags.map(t => `<span class="tag-badge" style="color:${tagColor(t)}; border-color:${tagColor(t)};">${t}</span>`).join('')}</div>`;
   }
 
-  function renderList(){
-    listEl.innerHTML = `
-      <div class="list-heading">
-        <span class="cmd">EVIDENCE LOG</span>
-      </div>
-    ` + posts.map((p, i) => `
-      <article class="post">
-        <div class="case-no">CASE-${String(posts.length - i).padStart(3,'0')}<span class="sev sev-${p.severity}">${p.severity}</span></div>
-        <div class="post-meta">${p.date}</div>
-        <h2><a href="#${p.id}" onclick="showPost('${p.id}'); return false;">${p.title}</a></h2>
-        <p class="excerpt">${p.excerpt}</p>
-        ${tagsHtml(p.tags)}
-        <a class="read-more" href="#${p.id}" onclick="showPost('${p.id}'); return false;">Devamını oku →</a>
-      </article>
-    `).join('');
+  const $ = s => document.querySelector(s);
+  const views = ['list', 'detail', 'about', 'contact'];
+  const caseNo = p => `<div class="case-no">CASE-${String(posts.length - posts.indexOf(p)).padStart(3,'0')}<span class="sev sev-${p.severity}">${p.severity}</span></div>`;
+  let activeTag = '';
+
+  function renderPosts(){
+    const q = $('#search').value.toLocaleLowerCase('tr');
+    const found = posts.filter(p => (!activeTag || p.tags.includes(activeTag)) && `${p.title} ${p.excerpt} ${p.tags.join(' ')}`.toLocaleLowerCase('tr').includes(q));
+    $('#posts').innerHTML = found.map(p => `<article class="post">${caseNo(p)}<div class="post-meta">${p.date}</div><h2><a href="#${p.id}">${p.title}</a></h2><p class="excerpt">${p.excerpt}</p>${tagsHtml(p.tags)}</article>`).join('') || '<p>Eşleşen yazı yok. Aramayı veya etiketi değiştir.</p>';
   }
 
-  function showPost(id){
-    const p = posts.find(x => x.id === id);
-    if(!p) return showList();
-    startBgAnimation('0.15');
-    listEl.style.display = 'none';
-    aboutEl.classList.remove('open');
-    detailEl.classList.add('open');
-    detailEl.innerHTML = `
-      <a class="back-link" href="#" onclick="showList(); return false;">← Tüm Kayıtlar</a>
-      <div class="case-no">CASE-${String(posts.findIndex(x=>x.id===id)>=0 ? posts.length - posts.findIndex(x=>x.id===id) : 1).padStart(3,'0')}<span class="sev sev-${p.severity}">${p.severity}</span></div>
-      <h1>${p.title}</h1>
-      <div class="post-meta">${p.date}</div>
-      ${tagsHtml(p.tags)}
-      ${p.body}
-    `;
-    window.scrollTo(0,0);
-    history.pushState({view:'post', id}, '', '#' + id);
-    navPosts.classList.add('active');
-    navAbout.classList.remove('active');
+  function renderFilters(){
+    const all = ['', ...new Set(posts.flatMap(p => p.tags))];
+    $('#filters').innerHTML = all.map(t => `<button data-tag="${t}" class="${t === activeTag ? 'on' : ''}">${t || 'Tümü'}</button>`).join('');
   }
 
-  function showList(){
-    startBgAnimation();
-    detailEl.classList.remove('open');
-    detailEl.innerHTML = '';
-    aboutEl.classList.remove('open');
-    listEl.style.display = 'block';
-    history.pushState({view:'list'}, '', '#');
-    navPosts.classList.add('active');
-    navAbout.classList.remove('active');
+  function copy(text, button){
+    navigator.clipboard.writeText(text).then(() => {
+      button.textContent = 'Kopyalandı';
+      setTimeout(() => button.textContent = 'Kopyala', 1500);
+    });
   }
 
-  function showAbout(){
-    startBgAnimation();
-    listEl.style.display = 'none';
-    detailEl.classList.remove('open');
-    detailEl.innerHTML = '';
-    aboutEl.classList.add('open');
-    window.scrollTo(0,0);
-    history.pushState({view:'about'}, '', '#hakkimda');
-    navAbout.classList.add('active');
-    navPosts.classList.remove('active');
-  }
-
-  window.addEventListener('popstate', (e) => {
-  const hash = location.hash.replace('#','');
-  if(hash === 'hakkimda'){
-    startBgAnimation();
-    listEl.style.display = 'none';
-    detailEl.classList.remove('open');
-    detailEl.innerHTML = '';
-    aboutEl.classList.add('open');
-    navAbout.classList.add('active');
-    navPosts.classList.remove('active');
-  } else if(hash){
-    const p = posts.find(x => x.id === hash);
-    if(p){
-      startBgAnimation('0.15');
-      listEl.style.display = 'none';
-      aboutEl.classList.remove('open');
-      detailEl.classList.add('open');
-      detailEl.innerHTML = `
-        <a class="back-link" href="#" onclick="showList(); return false;">← tüm kayıtlar</a>
-        <div class="case-no">CASE-${String(posts.length - posts.findIndex(x=>x.id===hash)).padStart(3,'0')}<span class="sev sev-${p.severity}">${p.severity}</span></div>
-        <h1>${p.title}</h1>
-        <div class="post-meta">${p.date}</div>
-        ${tagsHtml(p.tags)}
-        ${p.body}
-      `;
+  function route(){
+    const hash = decodeURIComponent(location.hash.slice(1));
+    const post = posts.find(p => p.id === hash);
+    const view = post ? 'detail' : hash === 'hakkimda' ? 'about' : hash === 'iletisim' ? 'contact' : 'list';
+    views.forEach(v => $('#' + v).style.display = v === view ? 'block' : 'none');
+    $('#detail').classList.toggle('open', !!post);
+    document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.dataset.v === (post ? 'list' : view)));
+    if(post){
+      $('#detail').innerHTML = `<a class="back-link" href="#">← Tüm yazılar</a>${caseNo(post)}<h1>${post.title}</h1><div class="post-meta">${post.date}</div>${tagsHtml(post.tags)}${post.body}`;
+      document.querySelectorAll('#detail pre').forEach(pre => {
+        const code = pre.innerText;
+        const b = document.createElement('button');
+        b.className = 'copy';
+        b.textContent = 'Kopyala';
+        b.onclick = () => copy(code, b);
+        pre.appendChild(b);
+      });
     }
-  } else {
-    startBgAnimation();
-    detailEl.classList.remove('open');
-    detailEl.innerHTML = '';
-    aboutEl.classList.remove('open');
-    listEl.style.display = 'block';
-    navPosts.classList.add('active');
-    navAbout.classList.remove('active');
+    canvas.style.opacity = post ? '0.12' : '0.3';
+    window.scrollTo(0, 0);
   }
-});
 
-  renderList();
+  $('#search').oninput = renderPosts;
+  $('#filters').onclick = e => {
+    if(e.target.dataset.tag === undefined) return;
+    activeTag = e.target.dataset.tag;
+    renderFilters();
+    renderPosts();
+  };
+  $('#copy-mail').onclick = e => copy('romanzeb113@gmail.com', e.target);
+  $('#back-to-top').onclick = () => window.scrollTo({top:0, behavior:'smooth'});
+  window.addEventListener('scroll', () => $('#back-to-top').style.display = window.scrollY > 400 ? 'flex' : 'none');
+  window.addEventListener('hashchange', route);
 
-  
-  const initial = location.hash.replace('#','');
-  if(initial === 'hakkimda'){
-    showAbout();
-  } else if(initial){
-    const found = posts.find(p => p.id === initial);
-    if(found) showPost(initial);
-    else startBgAnimation();
-  } else {
-    startBgAnimation();
+  const intro = $('#intro');
+  if(!location.hash && !sessionStorage.getItem('seen') && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+    sessionStorage.setItem('seen', '1');
+    intro.hidden = false;
+    intro.onclick = () => intro.hidden = true;
+    setTimeout(intro.onclick, 2000);
   }
+
+  renderFilters();
+  renderPosts();
+  route();
+  drawParticles();
