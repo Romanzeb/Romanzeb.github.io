@@ -1,5 +1,157 @@
   const posts = [
   {
+    id: "nemesiis-iis-zero-day",
+    title: "NemesIIS ve IIS Zero-Day'leri — w3wp.exe'nin Altında Ne Aramalı?",
+    date: "27 Aralık 2026",
+    excerpt: "Aralık'ta peş peşe yamalanan NemesIIS (CVE-2026-142748) ve CVE-2026-105519, binlerce IIS sunucusunun ele geçirilmesine yol açtı. Saldırının nasıl çalıştığını, saldırganların ne yaptığını ve SOC olarak w3wp.exe altında neyi, hangi KQL sorgularıyla aramamız gerektiğini anlattım.",
+    tags: ["Vulnerability", "Threat Hunting", "IIS", "Blue Team"],
+    severity: "critical",
+    body: `
+    <img src="images/nemesiis-zincir.svg" alt="NemesIIS saldırı zinciri">
+
+    <h2>Arka Plan</h2>
+    <p>8 Aralık 2026 Patch Tuesday'inde yamalanan <strong>NemesIIS (CVE-2026-142748)</strong>, iki gün sonra Microsoft'u olağan takvimi dışında acil yama yayımlamaya iten ikinci bir IIS açığıyla (<strong>CVE-2026-105519</strong>) birleşince Aralık ayının en çok konuşulan zafiyet hikâyesi oldu.</p>
+    <p>Bu yazı kamuya açık kaynaklara dayanıyor: Huntress, watchTowr, Field Effect, Resilix ve Microsoft'un yayınları. Amacım olayı özetlemekten çok, bir SOC analisti olarak <code>w3wp.exe</code> altında gördüğümüz süreçleri nasıl okuyacağımızı ve neyi arayacağımızı ortaya koymak.</p>
+
+    <h2>Kısaca Ne Oldu?</h2>
+    <ul>
+      <li><strong>8 Aralık:</strong> Microsoft NemesIIS'i düzeltti. Açığı Searchlight Cyber buldu. CVSS 9.8, kimlik doğrulaması gerektirmeyen ve tek HTTP isteğiyle kod çalıştırmaya izin veren bir ASP.NET (.NET Framework) açığı.</li>
+      <li><strong>9 Aralık:</strong> İstismar yamadan saatler sonra başladı. GreyNoise sahada istismarı bildirdi, CISA açığı KEV kataloğuna ekledi.</li>
+      <li><strong>10 Aralık:</strong> Microsoft, NemesIIS'i incelerken bulduğu ayrı bir IIS açığı (CVE-2026-105519, CVSS 8.1) için out-of-band yama yayımladı. Açık sıfırıncı gün olarak istismar ediliyordu. CISA aynı gün KEV'e ekledi, federal kurumlar için son tarih 13 Aralık.</li>
+      <li><strong>Etki:</strong> Huntress'in telemetrisine göre 10 Aralık'ta yaklaşık 2.724 kuruluşa ait 3.004 sunucu, 15 Aralık'ta en az 3.722 sunucu etkilenmişti. Bu rakamlar Huntress'in kendi müşteri görünürlüğü, internetin tamamı değil.</li>
+    </ul>
+
+    <h2>İki Açık, İki Ayrı Sorun</h2>
+    <p>İkisi sık karıştırılıyor. Birini yamalamak diğerini kapatmıyor.</p>
+    <ul>
+      <li><strong>NemesIIS (CVE-2026-142748):</strong> ASP.NET açığı, .NET Framework güncellemesiyle kapanıyor. Etkilenen ortam: klasik ASP.NET, hedef framework'ü 4.6.2'nin altında olan (ya da hiç belirtilmemiş) siteler ve VB.NET olarak derlenen sayfalar.</li>
+      <li><strong>CVE-2026-105519:</strong> IIS'te bir path equivalence açığı. Kimliği doğrulanmamış saldırgan, özel hazırlanmış istekle erişim kısıtlarını aşıyor. Yalnızca ASP.NET Forms authentication ile yapılandırma tabanlı erişim kısıtı kullanan uygulamalarda işe yarıyor. Kevin Beaumont'a göre NemesIIS'ten daha az ağır. Censys yaklaşık 2 milyon IIS sunucusu sayıyor, bunların yaklaşık 72.000'i Forms authentication giriş ekranı sunuyor. Bu, hepsinin savunmasız olduğu anlamına gelmiyor.</li>
+    </ul>
+    <p>Microsoft rehberliğini 12 Aralık'ta güncelledi: acil IIS güncellemesi, Patch Tuesday'de çıkan NemesIIS düzeltmelerini içermiyor. <strong>İki güncelleme de kurulmalı.</strong></p>
+
+    <h2>NemesIIS Nasıl Çalışıyor?</h2>
+    <p>watchTowr'ın analizine göre üç mantık hatası birbirine zincirleniyor ve tüm saldırı <strong>istek URI'sinin içinde</strong> gerçekleşiyor:</p>
+    <h3>1. Path traversal</h3>
+    <p>ASP.NET'in eski yol işleme modunda (4.6.2'nin altını hedefleyen siteler için varsayılan) uzun bir URL'deki üçlü nokta (<code>...</code>) segmentleri "şüpheli yol" denetimini aşıp diskteki <code>.aspx</code> dosyalarına ulaşıyor.</p>
+    <h3>2. Path/query karışıklığı</h3>
+    <p>Cookieless oturum yeniden yazıcısındaki (<code>/(X(A))/</code>) eski bir işaretçi, traversal dizilerinin ve yasaklı karakterlerin yola sızmasına ve URL uzunluk sınırının atlanmasına izin veriyor.</p>
+    <h3>3. Derleyiciye kod enjeksiyonu</h3>
+    <p>ASP.NET bir sayfa için debug VB.NET kaynağı üretirken dosya yolunu kaçış yapmadan yazıyor. VB, ASCII tırnak ve satır sonu yerine kıvrık tırnağı ve U+2028/U+2029 ayırıcılarını kabul ettiği için yol, dize literalinden çıkıp koda dönüşebiliyor.</p>
+    <p>İstek, WinSxS altındaki <code>aspnet_webadmin</code> sayfasına (<code>default.aspx</code>) gidiyor. ASP.NET sayfayı derlerken enjekte edilen kod <code>w3wp.exe</code> içinde çalışıyor. Derleme için <code>vbc.exe</code> başladığı için host tarafındaki en güçlü iz de bu: <code>w3wp.exe → vbc.exe</code>. watchTowr, ilk denemelerin yalnızca yaklaşık yüzde 3'ünün başarılı olduğunu, oranın hızla arttığını belirtiyor.</p>
+
+    <h2>Saldırganlar Ne Yaptı?</h2>
+    <p>Farklı raporlarda birbirini tamamlayan bir tablo çıkıyor. Zaman sırasıyla:</p>
+    <ul>
+      <li><strong>Deneme:</strong> <code>cmd /c whoami &amp; echo ... &amp; set /a &lt;rastgele sayı&gt;-1</code> gibi aritmetik "canary" komutları, yanıt başlığına marker yazma. Çıktı, <code>C:\\Windows\\TEMP\\o_xxxxxx.txt</code> gibi dosyalara yönlendiriliyor.</li>
+      <li><strong>Keşif:</strong> <code>whoami</code>, <code>hostname</code>, <code>ipconfig</code>, <code>tasklist</code>, <code>netstat</code>, <code>net</code>.</li>
+      <li><strong>machineKey hırsızlığı:</strong> .NET yansımasıyla <code>s_autogenKeys</code> okuma, <code>machineKey</code>, <code>validationKey</code>, <code>decryptionKey</code> araması, <code>aspnet_regiis -pd</code>.</li>
+      <li><strong>Webshell:</strong> <code>aspnet_client</code>, <code>system_web</code>, <code>App_Start</code> gibi klasörlere bırakılan <code>_vti_&lt;6hex&gt;.aspx</code> kabukları. Bazıları <code>X-Cmd</code>/<code>X-C</code> başlığından komut alıyor. Field Effect, <code>certutil</code> ile base64 dosyanın rastgele isimli <code>.aspx</code> sayfasına çevrildiğini gözlemledi.</li>
+      <li><strong>Payload:</strong> <code>powershell iex(irm ...)</code>, <code>svchost.exe --bypass</code> adıyla kopyalanan araçlar, <code>mshta</code> ile XMRig, <code>certutil</code> ile indirilen GodPotato ile yetki yükseltme.</li>
+      <li><strong>Kalıcılık:</strong> Edge güncellemesi gibi görünen <code>MicrosoftEdgeUpdateTask</code> + 4 hex karakterli zamanlanmış görevler, Startup'ta <code>MicrosoftEdgeUpdate.cmd</code>, C2 adresini bir Ethereum kontratından okuyan Python RAT (EtherHiding).</li>
+      <li><strong>Büyük etki:</strong> Huntress, 12 Aralık'tan itibaren yalnızca Windows Server 2012 R2 üzerinde fidye yazılımı gördü (<code>.sorry</code> uzantısı). Field Effect'in zaman çizelgesine göre 14 Aralık'ta Autohunt solucanı raporlandı, Microsoft 16 Aralık'ta doğruladı.</li>
+    </ul>
+
+    <h2>SOC Gözüyle: w3wp.exe Normalde Ne Yapar?</h2>
+    <p><code>w3wp.exe</code>, IIS'in uygulama havuzu işçisi. Normalde uygulamayı çalıştırır, veritabanı ve dosya sistemiyle konuşur, ağ bağlantıları yapar. Kabuk açması, keşif komutları çalıştırması ya da dosya indirmesi beklenen bir davranış değil. Bu yüzden asıl soru yine behavioral baseline: <em>bu sunucuda bu işlem daha önce hiç olmuş muydu?</em></p>
+    <p>Alarm vermesi gereken zincirler:</p>
+    <ul>
+      <li><code>w3wp.exe → cmd.exe → whoami.exe / ipconfig.exe / tasklist.exe / net.exe</code></li>
+      <li><code>w3wp.exe → powershell.exe</code>, özellikle <code>iex(irm ...)</code> ya da kodlanmış komut</li>
+      <li><code>w3wp.exe → certutil.exe -decode / -urlcache</code></li>
+      <li><code>w3wp.exe → cmd.exe → powershell.exe → pythonw.exe</code></li>
+      <li><code>w3wp.exe → vbc.exe</code> çiftleri. VB sayfaları olmayan bir ortamda dikkat çekicidir, VB sayfaları varsa normal derleme olabilir.</li>
+    </ul>
+    <p>Ama bir uyarı: <code>w3wp.exe</code>'den <code>cmd.exe</code> çıkması tek başına saldırı demek değil. Eski uygulamalar, PHP çalıştıran siteler (<code>w3wp.exe → php-cgi.exe → cmd.exe</code>) ve planlı işler bu zincirleri meşru olarak üretebilir. Karar verirken şunlara bakıyorum: hangi uygulama havuzu, komut uygulamanın bilinen işi mi yoksa keşif mi, yeni <code>.aspx</code>/<code>.ashx</code> dosyası oluştu mu ve bu davranış 8 Aralık'tan sonra mı başladı.</p>
+
+    <h2>Benzer Komut, Ters Sonuç: certutil -decode</h2>
+    <p>MDR operasyonunda yakın zamanda bir müşteri ortamında Defender'ın "LOLBin kullanımı" alert'ini inceledim. Bir IT uzmanının çalıştırdığı batch betiği, <code>certutil -f -decode</code> ile Temp altındaki bir <code>.b64</code> dosyasını <code>.ps1</code>'e çeviriyordu. Betik <code>net session</code> ile yetki kontrolü yapıyor, ardından PowerShell ile yalnızca bir yama sorguluyordu (<code>Get-HotFix</code>).</p>
+    <p>Aynı <code>certutil -decode</code> komutu NemesIIS vakalarında saldırganın elinde de var: base64 dosyayı rastgele isimli bir <code>.aspx</code> webshell'e çeviriyor. Komut aynı, anlam zıt. Ayıran şeyler:</p>
+    <ul>
+      <li><strong>Üst süreç:</strong> bir yöneticinin çalıştırdığı batch betiği mi, yoksa <code>w3wp.exe</code> mi?</li>
+      <li><strong>Hedef dosya:</strong> kullanıcı Temp'inde bir <code>.ps1</code> mi, web kök dizininde <code>.aspx</code>/<code>.ashx</code> mi?</li>
+      <li><strong>İçerik:</strong> bir yama sorgusu mu, komut alan bir sayfa mı?</li>
+      <li><strong>Zamanlama:</strong> bilinen bir bakım penceresi mi, yeni açığın ilk günleri mi?</li>
+    </ul>
+    <p>Yani komutun kendisi tek başına ne FP ne TP. Karar bağlamda.</p>
+
+    <h2>Hunting: Defender KQL ve IIS Logları</h2>
+    <p>Aşağıdaki sorgular örnektir, kendi ortamınızda test edip eşiklerini ayarlayın. Önce <code>w3wp.exe</code>'nin ne başlattığına bakıyorum:</p>
+    <pre><code>DeviceProcessEvents
+| where Timestamp &gt; ago(14d)
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ ("cmd.exe", "powershell.exe", "pwsh.exe", "certutil.exe", "mshta.exe", "wscript.exe", "cscript.exe", "whoami.exe", "hostname.exe", "ipconfig.exe", "tasklist.exe", "netstat.exe", "net.exe", "net1.exe", "reg.exe", "vbc.exe")
+| summarize adet = count(), ilk = min(Timestamp), son = max(Timestamp), ornek = take_any(ProcessCommandLine) by DeviceName, FileName, InitiatingProcessCommandLine
+| order by adet desc</code></pre>
+    <p><code>InitiatingProcessCommandLine</code> içindeki <code>-ap</code> parametresi uygulama havuzunu verir. Hangi uygulamadan geldiğini böyle ayırırsınız.</p>
+    <p><code>certutil</code> kullanımı, kim çalıştırmış olursa olsun:</p>
+    <pre><code>DeviceProcessEvents
+| where Timestamp &gt; ago(14d)
+| where FileName =~ "certutil.exe"
+| where ProcessCommandLine has_any ("-decode", "-urlcache")
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+| order by Timestamp desc</code></pre>
+    <p>Web kök dizinlerinde yeni kabuk dosyaları:</p>
+    <pre><code>DeviceFileEvents
+| where Timestamp &gt; ago(30d)
+| where ActionType == "FileCreated"
+| where FileName endswith ".aspx" or FileName endswith ".ashx"
+| where InitiatingProcessFileName in~ ("w3wp.exe", "cmd.exe", "powershell.exe", "certutil.exe")
+| project Timestamp, DeviceName, FolderPath, FileName, InitiatingProcessFileName, InitiatingProcessCommandLine</code></pre>
+    <p>Edge güncellemesi gibi görünen kalıcılık görevleri. Meşru Edge görevleri GUID kullanır, saldırganın görevi ise dört hex karakterle biter:</p>
+    <pre><code>DeviceEvents
+| where Timestamp &gt; ago(14d)
+| where ActionType == "ScheduledTaskCreated"
+| where AdditionalFields matches regex @"MicrosoftEdgeUpdateTask[0-9a-fA-F]{4}\\b" or AdditionalFields has "UpdateIntegrity"
+| project Timestamp, DeviceName, InitiatingProcessFileName, InitiatingProcessCommandLine, AdditionalFields</code></pre>
+    <p>IIS loglarında istismar izi aramak için:</p>
+    <pre><code>Select-String -Path "C:\\inetpub\\logs\\LogFiles\\W3SVC*\\*.log" -Pattern "aspnet_webadmin","NEMESIIS","WScript.Shell" | Select-Object -First 50 Path, LineNumber</code></pre>
+    <p>İki önemli sınırlama var. IIS, HTTP başlıklarını loglamaz, bu yüzden <code>X-Cmd</code>/<code>X-C</code> gibi webshell komutları yalnızca EDR telemetrisi ya da WAF/reverse proxy loglarında görünür. Ayrıca her başarılı istek <code>Temporary ASP.NET Files</code> altında derlenmiş bir DLL bırakır. Resilix'e göre <code>Framework64\\v4.0.30319\\Temporary ASP.NET Files\\root\\</code> altındaki <code>App_Web_default.aspx.*.dll</code> ve <code>default.aspx.*.compiled</code> dosyalarına bakın, <code>.compiled</code> içinde <code>virtualPath</code> değerinde "WinSxS" ve "aspnet_webadmin" geçiyorsa bu bir istismar denemesine işaret eder. Bu dosyalar yamadan ve IIS'i yeniden başlatmadan sonra da kalır.</p>
+
+    <h2>Yama Yetmez</h2>
+    <ul>
+      <li><strong>Yeniden başlatma şart.</strong> Microsoft, yeniden başlatma tamamlanana kadar korunmuş olmadığınızı söylüyor. Huntress, yeniden başlatılmamış sunucularda 5-15 dakika içinde yeniden istismar gördüğünü bildiriyor.</li>
+      <li><strong>Webshell'ler ve zamanlanmış görevler diskte kalır.</strong> IIS'i yeniden başlatmak onları silmez, bir sonraki istekte yeniden çalışabilirler.</li>
+      <li><strong>Çalınan machineKey yamadan sonra da geçerli.</strong> Anahtarı döndürmek gerekir, ama bu oturumları ve korunan verileri etkiler, planlayın. Anahtarı döndürmek mevcut bir erişimi kaldırmaz, sunucuyu ayrıca incelemek gerekir.</li>
+      <li><strong>Windows Server 2012 ve 2012 R2 için yama yok</strong> (Huntress). Bu sunucuları internetten izole edin.</li>
+      <li><strong>iis2bleed (CVE-2026-145705)</strong> da aynı anda yamalanmalı, çünkü machineKey sızdırabiliyor (Huntress).</li>
+      <li><strong>Yama mümkün değilse:</strong> WAF veya reverse proxy'de <code>/(X(A))/</code>, <code>/.../</code> ve ASCII dışı karakterleri (ham ya da yüzde kodlu) engelleyin (watchTowr). Azure Front Door için Microsoft'un özel WAF kuralı geçici çözüm, yamanın yerini tutmaz.</li>
+      <li><strong>Maruz kalmış sunucuya ele geçirilmiş gibi davranın.</strong> Önce logları ve geçici kanıtı koruyun, sonra temizliğe geçin. Mümkünse temiz yedekten yeniden kurun.</li>
+    </ul>
+
+    <h2>Aralık'ta Başka Neler Oldu?</h2>
+    <ul>
+      <li><strong>Cisco ASA/FTD (CVE-2026-131524, CVSS 10.0):</strong> VPN web sunucusunda kimlik doğrulamasız heap overflow, root seviyesinde kod çalıştırma. Cisco istismarı Kasım'dan beri bildiğini söylüyor, CISA 16 Aralık'ta KEV'e ekledi.</li>
+      <li><strong>Azure API Management (CVE-2026-139934):</strong> müşterilerin API kimlik bilgilerini ve sırlarını çalmak için kullanılan sıfırıncı gün.</li>
+      <li><strong>Exchange Server (CVE-2026-145693):</strong> OWA kullanıcılarını hedefleyen XSS saldırılarında kullanılan sıfırıncı gün.</li>
+      <li><strong>ServiceNow AI Platform (CVE-2026-138442, CVSS 9.3):</strong> sandbox escape, sıfırıncı gün olarak istismar edildi. CISA 22 Aralık'ta KEV'e ekledi.</li>
+      <li><strong>Apple:</strong> 21 Aralık'ta iOS ve iPadOS 27.3.1 ile sıfırıncı gün ve AirDrop sertifika açığı için acil güncelleme.</li>
+      <li><strong>Hacim:</strong> CISA, 14-20 Aralık haftasında KEV kataloğuna 37 yeni istismar edilen açık ekledi.</li>
+    </ul>
+
+    <h2>Çıkarımlar</h2>
+    <ul>
+      <li>Yama penceresi daralıyor: NemesIIS'te istismar yamadan saatler sonra başladı.</li>
+      <li>Yamalanmış bir sunucu temiz bir sunucu demek değil. Yamadan önceki saatlerde kimin girdiğini ayrıca aramak gerekir.</li>
+      <li><code>w3wp.exe</code> altındaki alt süreçler IIS tarafındaki en değerli tespit noktalarından biri, ama karar için tek başına yetmez. Uygulama havuzu, komutun içeriği ve oluşan dosyalar birlikte okunmalı.</li>
+      <li>Aynı LOLBin komutu bir IT betiğinde meşru, bir web sunucusunda saldırı olabilir. Süreç ağacı ve bağlam, komut satırından daha çok şey söyler.</li>
+      <li>IIS logları başlıkları tutmaz. EDR telemetrisi ve WAF logları olmadan webshell komutlarını göremezsiniz.</li>
+    </ul>
+    <p class="closing">Yama kurulduğunda hikâye bitmez.<br><span>Asıl soru, yamadan önceki saatlerde sunucuya kimin girdiği.</span></p>
+
+    <h2>Kaynaklar</h2>
+    <ul>
+      <li><a href="https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet" target="_blank" rel="noopener">Huntress: Exploitation of NemesIIS (CVE-2026-142748)</a></li>
+      <li><a href="https://watchtowr.com/intelligence/active-exploitation-insights-from-nemesiis-cve-2026-142748/" target="_blank" rel="noopener">watchTowr: Active Exploitation Insights from NemesIIS</a></li>
+      <li><a href="https://fieldeffect.com/blog/mass-exploitation-nemesiis-cve-2026-142748" target="_blank" rel="noopener">Field Effect: Mass exploitation of NemesIIS</a></li>
+      <li><a href="https://www.resilix.hr/en/research/nemesiis-cve-2026-142748" target="_blank" rel="noopener">Resilix: NemesIIS technical attack analysis</a></li>
+      <li><a href="https://www.helpnetsecurity.com/2026/12/11/microsoft-iis-cve-2026-105519-exploitation/" target="_blank" rel="noopener">Help Net Security: CVE-2026-105519</a></li>
+      <li><a href="https://www.bleepingcomputer.com/news/security/microsoft-releases-emergency-patch-for-new-iis-zero-day-exploited-in-attacks/" target="_blank" rel="noopener">BleepingComputer: Microsoft releases emergency patch for new IIS zero-day</a></li>
+      <li><a href="https://www.bleepingcomputer.com/news/microsoft/microsoft-december-2026-patch-tuesday-fixes-1-541-flaws-four-zero-days/" target="_blank" rel="noopener">BleepingComputer: December 2026 Patch Tuesday</a></li>
+      <li><a href="https://www.securityweek.com/cisa-calls-for-urgent-patching-of-servicenow-flaw-exploited-as-zero-day/" target="_blank" rel="noopener">SecurityWeek: ServiceNow zero-day</a></li>
+    </ul>
+  `
+  },
+  {
     id: "alert-ntlm-bruteforce",
     title: "Alert Analizi #1 — İç Ağda NTLM Brute Force Tespiti",
     date: "14 Ekim 2026",
